@@ -1,0 +1,94 @@
+# Builds MDM's Android app (full edition) for phones (arm64-v8a) and publishes the APK as a
+# release of this fork. Added for a personal build; not part of upstream MDM.
+name: Phone APK (arm64)
+
+on:
+  push:
+    branches: [phone-build]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  NDK_VERSION: "28.2.13676358"
+  GRADLE_VERSION: "8.14.3"
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/node_modules/@angular "$AGENT_TOOLSDIRECTORY/CodeQL" || true
+          df -h /
+
+      - name: Rust for Android
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-linux-android
+          cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
+
+      # MDM's own ffmpeg for arm64 (cached after the first build)
+      - uses: ./.github/actions/ffmpeg-android
+        with:
+          abis: arm64-v8a
+
+      - name: Linux packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libclang-dev
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: phone-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: phone-cargo-
+
+      - name: Build APK (full edition, arm64-v8a)
+        run: gradle -p android assembleFullDebug -Pmdm.abis=arm64-v8a --no-daemon
+
+      - name: Collect
+        id: out
+        run: |
+          mkdir -p out
+          ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          cp android/app/build/outputs/apk/full/debug/app-full-debug.apk "out/MDM-$ver-arm64-v8a.apk"
+          ls -la out
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mdm-phone-apk
+          path: out/*.apk
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: phone-latest
+          name: MDM ${{ steps.out.outputs.ver }} cho điện thoại (arm64, tự build)
+          body: "Build tự động từ mã nguồn MDM (commit ${{ github.sha }}). Bản debug, chưa phải bản phát hành chính thức."
+          files: out/*.apk
+          make_latest: true
+          prerelease: true
