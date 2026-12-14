@@ -6,9 +6,15 @@ on:
   push:
     branches: [phone-build]
   workflow_dispatch:
+    inputs:
+      issue:
+        description: "Issue number to report back to (from Upstream watch)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
+  issues: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -20,8 +26,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
+      # MDM's own code from main (kept in sync with the author's repo); this workflow lives on phone-build
       - uses: actions/checkout@v4
         with:
+          ref: main
           persist-credentials: false
 
       - uses: actions/setup-java@v4
@@ -88,7 +96,27 @@ jobs:
         with:
           tag_name: phone-latest
           name: MDM ${{ steps.out.outputs.ver }} cho điện thoại (arm64, tự build)
-          body: "Build tự động từ mã nguồn MDM (commit ${{ github.sha }}). Bản debug, chưa phải bản phát hành chính thức."
+          body: "Build tự động từ mã nguồn MDM (nhánh main). Bản debug, chưa phải bản phát hành chính thức."
           files: out/*.apk
           make_latest: true
           prerelease: true
+
+      - name: Report to the update issue
+        if: always() && github.event.inputs.issue != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.inputs.issue }}
+          OK: ${{ job.status }}
+          VER: ${{ steps.out.outputs.ver }}
+        run: |
+          api="https://api.github.com/repos/${GITHUB_REPOSITORY}/issues/${ISSUE}"
+          if [ "$OK" = "success" ]; then
+            msg="✅ Đã build xong MDM ${VER}. Tải APK: https://github.com/${GITHUB_REPOSITORY}/releases/tag/phone-latest"
+            state=closed
+          else
+            msg="❌ Build lỗi. Xem log: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            state=open
+          fi
+          python3 -c 'import json,sys;print(json.dumps({"body":sys.argv[1]}))' "$msg" > c.json
+          curl -sS -X POST -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/comments" -d @c.json >/dev/null
+          curl -sS -X PATCH -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api" -d "{\"state\":\"$state\"}" >/dev/null
